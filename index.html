@@ -416,7 +416,11 @@ async function liftLight(lid, inc, rt){
   const cut=new Set(merged.slice(0,3).map(e=>e.date+'|'+(e.phase||'')));
   const prevRaw=log.filter(e=>!cut.has(e.date+'|'+(e.phase||'')));
   const pmx=prevRaw.length? currentMax(prevRaw, inc, rt) : null;
-  if(pmx && !pmx.estimated && mx.max < pmx.max) return {c:'red', why:'max moved backwards'};
+  // below the earlier max: red only if the latest session was also missed.
+  // If the latest session hit the plan, that's recovery on plan → yellow.
+  if(pmx && !pmx.estimated && mx.max < pmx.max){
+    return sessionPass(merged[0], rt) ? {c:'yellow', why:'below earlier max, last session on plan'} : {c:'red', why:'max moved backwards'};
+  }
   let tm=0; for(const e of merged){ if(sessionPass(e, rt)) break; tm++; }
   if(tm>=2) return {c:'yellow', why:'two misses, next session decides'};
   return {c:'green', why:'on track'};
