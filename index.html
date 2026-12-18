@@ -182,6 +182,8 @@
   .fseq div{flex:1;text-align:center;font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.04em;padding:7px 2px;border:1px solid var(--line);border-radius:8px;color:var(--muted);}
   .fseq .now{border-color:var(--acid);color:var(--ink);font-weight:700;}
   .fseq .ok{color:var(--acid);border-color:var(--acid-dim);}
+  .fseq div{cursor:pointer;}
+  .fseq .off{opacity:.45;}
   .fsets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:11px;}
   .fsets input{text-align:center;padding:11px 2px;}
   .mrow{display:grid;grid-template-columns:1fr 80px auto;gap:7px;align-items:center;margin-top:8px;font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--muted);}
@@ -231,40 +233,105 @@
 
 <script>
 // ---------- program: lift plans (cycle-based queue, not weekdays) ----------
+const BW=100; // fixed bodyweight for every target (not taken from the weigh-in)
+const CPS=[5,10,25]; // rep checkpoints for every strength goal
+const PULL_HINT='Dead hang to chin over the bar, no kipping. Log reps per set.';
 const PLANS = [
   {id:'planA', label:'Plan A', exercises:[
     {id:'squat',   name:'Back Squat / Leg Press', compound:true, bar:true},
     {id:'incpress',name:'Bench Press',            compound:true, bar:true},
-    {id:'latpull', name:'Lat Pull Down',          compound:true},
-    {id:'ohp',     name:'Overhead Press',         compound:true, bar:true},
-    {id:'cgpull',  name:'Close-Grip Underhand Pull Down', compound:true},
+    {id:'row',     name:'Row',                    compound:true, variants:[
+      {key:'bb',label:'Barbell',id:'row_bb',inc:5,bar:true},{key:'cable',label:'Cable',id:'row',inc:5}]},
   ]},
   {id:'planB', label:'Plan B', exercises:[
-    {id:'legext',  name:'Leg Extension (each leg)', compound:false, uni:true, repTarget:20},
-    {id:'legcurl', name:'Leg Curl (each leg)',      compound:false, uni:true, repTarget:20},
-    {id:'dipmach', name:'Dips',                   compound:true, variants:[
-      {key:'machine', label:'Machine',   id:'dipmach',   mode:'lift',  inc:5},
-      {key:'neg',     label:'Negatives', id:'dips_neg',  mode:'track', unit:'reps', hint:'Press up to the top (or step up), lower slowly (3–5 s). Log reps per set.'},
-      {key:'hold',    label:'Holds',     id:'dips_hold', mode:'track', unit:'sec',  hint:'Lock out at the top (or hold the bottom) and hold. Log seconds per set.'},
-      {key:'full',    label:'Dips',      id:'dips_bw',   mode:'track', unit:'reps', hint:'Full bodyweight dips, no added weight. Log reps per set.'},
-    ]},
-    {id:'row',     name:'Row',                    compound:true, variants:[
-      {key:'cable',label:'Cable',id:'row',inc:5},{key:'bb',label:'Barbell',id:'row_bb',inc:5,bar:true}]},
-    {id:'latraise',name:'Lateral Raise',          compound:false, variants:[
-      {key:'db',label:'Dumbbell',id:'latraise',inc:1},{key:'cable',label:'Cable',id:'latraise_cable',inc:2.5}]},
+    {id:'dead',    name:'Deadlift',               compound:true, bar:true},
+    {id:'ohp',     name:'Overhead Press',         compound:true, bar:true},
+    {id:'slot_pull', slot:'pull', name:'Pull ups', compound:true, variants:[
+      {key:'full',    label:'Bodyweight',    id:'pullup', mode:'track', unit:'reps', hint:PULL_HINT},
+      {key:'machine', label:'Lat Pull Down', id:'latpull', mode:'lift', inc:5}]},
   ]},
   {id:'planC', label:'Plan C', exercises:[
-    {id:'dead',    name:'Deadlift',               compound:true, bar:true},
-    {id:'fly',     name:'Chest Fly',              compound:false},
-    {id:'pullup',  name:'Pull-ups',               track:true, variants:[
-      {key:'neg',  label:'Negatives', id:'pullup_neg',  unit:'reps', hint:'Jump or step to the top, lower yourself slowly (3–5 s). Log reps per set.'},
-      {key:'hold', label:'Holds',     id:'pullup_hold', unit:'sec',  hint:'Chin over the bar and hold. Log seconds per set.'},
-      {key:'full', label:'Pull-ups',  id:'pullup',      unit:'reps', hint:'Full pull-ups, bodyweight only. Log reps per set.'},
-      {key:'hang', label:'Dead Hang', id:'pullup_hang', unit:'sec',  hint:'Hang from the bar, arms straight, shoulders set. Log seconds per set.'},
-    ]},
-    {id:'facepull',name:'Face Pulls',             compound:false},
-    {id:'calf',    name:'Calf Raise',             compound:false, repTarget:20},
+    {id:'lunge',   name:'Lunges',                 compound:true, bwOk:true},
+    {id:'slot_dip', slot:'dip', name:'Dips', compound:true, variants:[
+      {key:'full',    label:'Bodyweight',  id:'dips_bw', mode:'track', unit:'reps', hint:'Full bodyweight dips, no added weight. Log reps per set.'},
+      {key:'machine', label:'Dip Machine', id:'dipmach', mode:'lift', inc:5}]},
+    {id:'slot_chin', slot:'chin', name:'Chin ups', compound:true, variants:[
+      {key:'full',    label:'Bodyweight',           id:'chinup', mode:'track', unit:'reps', hint:'Underhand grip, dead hang to chin over the bar, no kipping. Log reps per set.'},
+      {key:'machine', label:'Close Grip Pull Down', id:'cgpull', mode:'lift', inc:5}]},
   ]},
+];
+// bodyweight moves stay locked until the machine version hits BW kg x 25
+const SLOTS={
+  pull:{machine:'latpull', mname:'Lat Pull Down',                 bw:'pullup',  bname:'Pull ups'},
+  chin:{machine:'cgpull',  mname:'Close-Grip Underhand Pull Down', bw:'chinup',  bname:'Chin ups'},
+  dip: {machine:'dipmach', mname:'Dip Machine',                   bw:'dips_bw', bname:'Dips'},
+};
+let UNL={pull:false, chin:false, dip:false};
+let CYCLE_START=null; // lifts before the new split started do not drive the A/B/C queue
+function planExercises(plan){
+  return plan.exercises.map(ex=>{
+    if(!ex.slot || UNL[ex.slot]) return ex;
+    const sl=SLOTS[ex.slot];
+    return {id:sl.machine, name:sl.mname, compound:true, lock:ex.slot};
+  });
+}
+// exercise order shifts by one after each completed heavy + volume pair of that session
+async function planRotation(plan){
+  const seen=new Map(), today=todayISO();
+  for(const ex of plan.exercises) for(const id of exIds(ex)){
+    for(const e of await loadLog(id)){
+      if(CYCLE_START && e.date<CYCLE_START) break;
+      if(e.date>=today) continue; // a session in progress never reshuffles itself
+      if(e.phase==='heavy'||e.phase==='volume') seen.set(e.date+'|'+e.phase,{date:e.date,phase:e.phase});
+    }
+  }
+  const ss=[...seen.values()].sort((a,b)=>a.date<b.date?-1:(a.date>b.date?1:0));
+  let pairs=0,h=false,v=false;
+  for(const x of ss){ if(x.phase==='heavy') h=true; else v=true; if(h&&v){ pairs++; h=false; v=false; } }
+  return pairs;
+}
+async function sessionOrder(plan){
+  const l=planExercises(plan).slice();
+  if(plan.id==='planC') l.push({id:'carry', carryItem:true, name:"Farmer's Carry"});
+  const k=(await planRotation(plan))%l.length;
+  return {list:l.slice(k).concat(l.slice(0,k)), k, n:l.length};
+}
+// once a goal is achieved: hit the full target once every 7 days, or normal progression resumes
+const GOALDEF={ incpress:{W:BW}, squat:{W:1.5*BW}, dead:{W:2*BW}, ohp:{W:0.5*BW}, row_bb:{W:0.5*BW}, lunge:{W:0.75*BW},
+  pullup:{bw:true}, chinup:{bw:true}, dips_bw:{bw:true}, carry:{carry:true} };
+async function maintInfo(id){
+  const g=GOALDEF[id]; if(!g) return null;
+  const log=await loadLog(id); let lastHit=null, lastAny=null;
+  const hit=(e)=> g.carry ? ((e.w||0)>=BW/2-1e-9 && (e.sec||0)>=60)
+    : g.bw ? (e.sets||[]).some(x=>(x.v||0)>=25)
+    : (e.sets||[]).some(x=>x.w!=null && x.w>=g.W-1e-9 && (effReps(x)||0)>=25);
+  log.forEach(e=>{ if(!e.date) return; if(!lastAny||e.date>lastAny) lastAny=e.date; if(hit(e)&&(!lastHit||e.date>lastHit)) lastHit=e.date; });
+  if(!lastHit) return null;
+  const days=daysBetween(lastHit,todayISO());
+  const label = g.carry ? `${BW/2}kg per hand × 1:00` : g.bw ? '25 reps unbroken' : `${g.W}kg × 25`;
+  if(days<=7) return {state:'held', days, label, txt:`✓ Goal held. Hit <b>${label}</b> again within ${7-days} day${7-days===1?'':'s'} to keep it.`,
+    light: days>=6 ? {c:'yellow', why:'weekly target due'} : {c:'green', why:'goal held'}};
+  if(lastAny>lastHit) return {state:'rebuild', days, label, txt:`Weekly target missed. Back on normal progression until you hit <b>${label}</b> again.`, light:null};
+  return {state:'overdue', days, label, txt:`Weekly target overdue (${days} days since the last hit). Hit <b>${label}</b>. Fall short and normal progression resumes.`, light:{c:'red', why:'weekly target overdue'}};
+}
+async function withMaint(id, base){ const m=await maintInfo(id); return (m&&m.light)? m.light : base; }
+// optional lifts, shown in the +EX tab (history kept)
+const OPTIONAL=[
+  {id:'deadhang', name:'Dead Hang', track:true, variants:[
+    {key:'hang', label:'Test', id:'pullup_hang', unit:'sec', hint:'Occasional test, whenever you like. Hang from the bar, arms straight, shoulders set. Log seconds. Target: 2:00.'}]},
+  {id:'legext',  name:'Leg Extension (each leg)', compound:false, uni:true, repTarget:20},
+  {id:'legcurl', name:'Leg Curl (each leg)',      compound:false, uni:true, repTarget:20},
+  {id:'latraise',name:'Lateral Raise',          compound:false, variants:[
+    {key:'db',label:'Dumbbell',id:'latraise',inc:1},{key:'cable',label:'Cable',id:'latraise_cable',inc:2.5}]},
+  {id:'fly',     name:'Chest Fly',              compound:false},
+  {id:'facepull',name:'Face Pulls',             compound:false},
+  {id:'calf',    name:'Calf Raise',             compound:false, repTarget:20},
+  {id:'pullup',  name:'Pull up drills',         track:true, variants:[
+    {key:'neg',  label:'Negatives', id:'pullup_neg',  unit:'reps', hint:'Jump or step to the top, lower yourself slowly (3 to 5 s). Log reps per set.'},
+    {key:'hold', label:'Holds',     id:'pullup_hold', unit:'sec',  hint:'Chin over the bar and hold. Log seconds per set.'}]},
+  {id:'dipdrill',name:'Dip drills',             track:true, variants:[
+    {key:'neg',  label:'Negatives', id:'dips_neg',  unit:'reps', hint:'Press up to the top (or step up), lower slowly (3 to 5 s). Log reps per set.'},
+    {key:'hold', label:'Holds',     id:'dips_hold', unit:'sec',  hint:'Lock out at the top (or hold the bottom) and hold. Log seconds per set.'}]},
 ];
 const CYCLE=['planA','planB','planC'];
 const WEEKDAYS=['Mo','Tu','We','Th','Fr','Sa','Su'];
@@ -286,7 +353,7 @@ async function sset(key,val){
 // ---------- state ----------
 let state = { phase:'volume', manualPhase:null, active:'today', open:{}, variant:{}, runKind:'run', runType:'easy' };
 function logIdFor(ex){ if(!ex.variants) return ex.id; const key=state.variant[ex.id]||ex.variants[0].key; const v=ex.variants.find(x=>x.key===key)||ex.variants[0]; return v.id; }
-async function saveSettings(){ await sset('settings',{phase:state.phase, variant:state.variant, runKind:state.runKind, runType:state.runType}); }
+async function saveSettings(){ await sset('settings',{phase:state.phase, variant:state.variant, runKind:state.runKind, runType:state.runType, focusView:state.focusView}); }
 const logCache = {};
 async function loadLog(id){
   if(logCache[id]) return logCache[id];
@@ -318,6 +385,8 @@ function plateStr(total){
 function incFor(ex){ if(ex.variants){ const key=state.variant[ex.id]||ex.variants[0].key; const v=ex.variants.find(x=>x.key===key)||ex.variants[0]; if(v.inc) return v.inc; } return ex.inc||5; }
 function roundTo(x,inc){ inc=inc||5; return Math.round(x/inc)*inc; }
 function effReps(s){ if(s.repsR!=null && s.reps!=null) return Math.min(s.reps,s.repsR); return s.reps!=null? s.reps : s.repsR; }
+function bestAt(log,wNeed){ let r=0; (log||[]).forEach(e=>(e.sets||[]).forEach(x=>{ if(x.w!=null&&x.w>=wNeed-1e-9){ const k=effReps(x)||0; if(k>r) r=k; } })); return r; }
+async function computeUnlocks(){ for(const k in SLOTS){ UNL[k]= bestAt(await loadLog(SLOTS[k].machine), BW)>=25; } }
 function fmtSet(s){ const r = s.repsR!=null ? `${s.reps??'–'}/${s.repsR??'–'}` : `${s.reps??'–'}`; return `${s.w??'–'}×${r}`; }
 function bestSet(entry){
   let best=null;
@@ -386,7 +455,8 @@ function suggestSets(mx){
 }
 function protoText(ex){
   const inc=incFor(ex), rt=ex.repTarget||10;
-  const uni = ex.uni ? `<b>One leg at a time</b> · same weight &amp; reps each leg · log the <b>per-leg</b> weight (not doubled) · ` : '';
+  const bwn = ex.bwOk ? `<b>One rep = both legs.</b> Added weight is optional: leave kg blank for bodyweight. · ` : '';
+  const uni = bwn + (ex.uni ? `<b>One leg at a time</b> · same weight &amp; reps each leg · log the <b>per-leg</b> weight (not doubled) · ` : '');
   if(state.phase==='heavy') return `${uni}<span class="tagH">● HEAVY</span> · build up, then <b>top set: 3 reps @ max</b> · hit it → max +${inc}kg · miss → repeat`;
   return `${uni}<span class="tagV">● VOLUME</span> · <b>3 × ${rt} @ 60% of max</b> · get all 3×${rt} → max +${inc}kg next heavy · miss → repeat`;
 }
@@ -433,8 +503,9 @@ async function trackLight(lid){
 async function liftLightFor(ex){
   let v=null;
   if(ex.variants){ const key=state.variant[ex.id]||ex.variants[0].key; v=ex.variants.find(x=>x.key===key)||ex.variants[0]; }
-  if(ex.track||(v&&v.mode==='track')) return trackLight(v?v.id:ex.id);
-  return liftLight(v?v.id:ex.id, incFor(ex), ex.repTarget||10);
+  const lid=v?v.id:ex.id;
+  if(ex.track||(v&&v.mode==='track')) return withMaint(lid, await trackLight(lid));
+  return withMaint(lid, await liftLight(lid, incFor(ex), ex.repTarget||10));
 }
 async function bodyLight(){
   const w=await loadLog('weighin');
@@ -482,9 +553,9 @@ async function cindyLight(level){
   return trendLight(log.map(e=>e.p+e.pu+e.sq), 0);
 }
 async function carryLight(){
-  const w=await loadLog('weighin'); const bw=w.length? wTotal(w[0]) : null;
+  const bw=BW;
   const cl=await loadLog('carry');
-  if(!bw||!cl.length) return {c:'grey', why:'building baseline'};
+  if(!cl.length) return {c:'grey', why:'building baseline'};
   return trendLight(cl.map(e=>Math.min((e.w||0)/(0.5*bw),(e.sec||0)/60)), 0.02);
 }
 
@@ -496,6 +567,7 @@ async function planLastSession(plan){
     for(const id of exIds(ex)){
       const lg=await loadLog(id);
       for(const e of lg){
+        if(CYCLE_START && e.date<CYCLE_START) break;
         if(e.phase==='heavy'||e.phase==='volume'){ if(!best||e.date>best.date) best={date:e.date, phase:e.phase}; break; }
       }
     }
@@ -575,7 +647,8 @@ function renderSeg(){
 function allLogKeys(){
   const keys=[];
   PLANS.forEach(p=>p.exercises.forEach(e=>exIds(e).forEach(id=>keys.push(id))));
-  keys.push('run','sat','pushups','pushups_tyson','cindy','carry','extra','weighin','focus_pushups','focus_squats','focus_pullups');
+  OPTIONAL.forEach(e=>exIds(e).forEach(id=>keys.push(id)));
+  keys.push('run','sat','pushups','pushups_tyson','cindy','carry','extra','weighin','focus_pushups','focus_squats','focus_situps','focus_pullups','dips_neg','dips_hold','pullup_hang');
   PLANS.forEach(p=>keys.push('time:'+p.id)); keys.push('time:run');
   return [...new Set(keys)];
 }
@@ -620,7 +693,7 @@ function recCard(){
     if(dow==='mon') extras.push('Weigh-in day ⚖');
     if(!st.lastDate){
       main.innerHTML=`${st.nextPlan.label} — ${phTag(st.nextPhase)}`;
-      sub.innerHTML='No lifts logged yet — start the cycle.'+(extras.length?'<br>'+extras.join(' · '):'');
+      sub.innerHTML='New A, B, C split. Start the cycle with Plan A.'+(extras.length?'<br>'+extras.join(' · '):'');
       go.style.display='block'; go.onclick=()=>{ state.active=st.nextPlan.id; state.manualPhase=null; render(); };
       return;
     }
@@ -670,6 +743,8 @@ function liftCard(ex){
     </div>
     <div class="proto">${protoText(ex)}</div>
     ${ex.variants?`<div class="seg mini" data-varseg style="margin-top:10px">${ex.variants.map(v=>`<button data-k="${v.key}" class="${logIdFor(ex)===v.id?'on':''}">${v.label}</button>`).join('')}</div>`:''}
+    ${ex.lock?`<div class="proto" data-lock style="margin-top:10px"></div>`:''}
+    <div class="proto" data-maint style="margin-top:10px;display:none"></div>
     <div class="sugg" data-sugg></div>
     <div class="last" data-last></div>
     ${ex.bw?`<div class="bwrow"><label class="field-lab">Bodyweight kg (for load calc)</label><input type="number" inputmode="decimal" placeholder="auto from weigh-in" data-bw></div>`:''}
@@ -700,7 +775,7 @@ function liftCard(ex){
     setsEl.querySelectorAll('.setrow').forEach(r=>{
       const w=parseFloat(r.querySelector('[data-f="w"]').value);
       const reps=parseInt(r.querySelector('[data-f="r"]').value,10);
-      if(!isNaN(w)||!isNaN(reps)) sets.push({w:isNaN(w)?null:w, reps:isNaN(reps)?null:reps});
+      if(!isNaN(w)||!isNaN(reps)) sets.push({w:isNaN(w)?(ex.bwOk?0:null):w, reps:isNaN(reps)?null:reps});
     });
     if(!sets.length){ toast('Enter a set first'); return; }
     const entry={date, phase: (card._edit&&card._edit.phase)||state.phase, sets};
@@ -712,6 +787,10 @@ function liftCard(ex){
     log.sort((a,b)=>a.date<b.date?1:-1);
     await sset('log:'+lid, log);
     setsEl.querySelectorAll('input').forEach(i=>i.value='');
+    if(ex.lock){
+      const was=UNL[ex.lock]; await computeUnlocks();
+      if(!was && UNL[ex.lock]){ state.variant['slot_'+ex.lock]='full'; await saveSettings(); toast(SLOTS[ex.lock].bname+' unlocked ✓'); render(); return; }
+    }
     toast('Saved ✓');
     refreshLift(card, ex);
   };
@@ -730,6 +809,12 @@ function liftCard(ex){
 async function refreshLift(card, ex){
   const lid=logIdFor(ex);
   const log=await loadLog(lid);
+  const lockEl=card.querySelector('[data-lock]');
+  if(lockEl && ex.lock){
+    const sl=SLOTS[ex.lock]; let bs=null;
+    log.forEach(e=>(e.sets||[]).forEach(x=>{ if(x.w==null||!effReps(x)) return; const sc=Math.min(1,x.w/BW)*Math.min(1,effReps(x)/25); if(!bs||sc>bs.sc) bs={sc,x}; }));
+    lockEl.innerHTML=`🔒 <b>${sl.bname}</b> unlock here at <b>${BW}kg × 25</b>.`+(bs?` Closest so far: ${bs.x.w}kg × ${effReps(bs.x)}.`:'');
+  }
   const suggEl=card.querySelector('[data-sugg]');
   if(suggEl){
     if(ex.bw){
@@ -751,6 +836,9 @@ async function refreshLift(card, ex){
       suggEl.innerHTML=`🎯 No data yet — Heavy: work up to a 3-rep max. Volume: 3×${ex.repTarget||10} at roughly 60% of that. Your first log sets the baseline.`;
     }
   }
+  const mi=await maintInfo(lid), miEl=card.querySelector('[data-maint]');
+  if(miEl){ miEl.style.display=mi?'':'none'; if(mi) miEl.innerHTML=mi.txt; }
+  if(mi && mi.state!=='rebuild' && suggEl) suggEl.innerHTML=`🎯 Goal achieved. This week: one set of <b>${mi.label}</b>. No other progression needed while the goal is held.`;
   const hl=await liftLightFor(ex);
   const tle=card.querySelector('[data-tl]'); if(tle){ tle.className='tl tl-'+hl.c; tle.title=hl.why; }
   card.style.borderLeft='4px solid '+TLC[hl.c];
@@ -808,6 +896,7 @@ function trackCard(ex){
   card.innerHTML=`<div class="card-top"><div class="ex-name">${ex.name} <span style="color:var(--muted);font-weight:400">· ${v.label}</span><span class="tl" data-tl title=""></span></div><div class="badge comp">Bodyweight</div></div>
     <div class="seg mini" data-varseg style="margin-top:10px">${ex.variants.map(x=>`<button data-k="${x.key}" class="${x.key===v.key?'on':''}">${x.label}</button>`).join('')}</div>
     <div class="proto" style="margin-top:10px">${v.hint}</div>
+    <div class="proto" data-maint style="margin-top:10px;display:none"></div>
     <div class="last" data-last></div>
     <div class="sets">${rows}</div>
     <button class="addset">+ Add set</button>
@@ -834,7 +923,9 @@ function trackCard(ex){
 }
 async function refreshTrack(card,lid,unit){
   const log=await loadLog(lid);
-  const hl=await trackLight(lid);
+  const mi=await maintInfo(lid), miEl=card.querySelector('[data-maint]');
+  if(miEl){ miEl.style.display=mi?'':'none'; if(mi) miEl.innerHTML=mi.txt; }
+  const hl=await withMaint(lid, await trackLight(lid));
   const tle=card.querySelector('[data-tl]'); if(tle){ tle.className='tl tl-'+hl.c; tle.title=hl.why; }
   card.style.borderLeft='4px solid '+TLC[hl.c];
   const lastEl=card.querySelector('[data-last]');
@@ -1437,7 +1528,7 @@ async function renderExtraHist(box){
 // ---------- fatigue check ----------
 async function countDeloads(){
   let n=0, names=[];
-  for(const plan of PLANS){ for(const ex of plan.exercises){
+  for(const plan of PLANS){ for(const ex of planExercises(plan)){
     let v=null; if(ex.variants){ const key=state.variant[ex.id]||ex.variants[0].key; v=ex.variants.find(x=>x.key===key)||ex.variants[0]; }
     if(ex.track||(v&&v.mode==='track')) continue;
     const lid=v?v.id:ex.id;
@@ -1457,7 +1548,8 @@ function fatigueCard(f){
 function carryCard(){
   const card=document.createElement('div'); card.className='card comp';
   card.innerHTML=`<div class="card-top"><div class="ex-name">Farmer's Carry<span class="tl" data-tl title=""></span></div><div class="badge comp">Grip · Core</div></div>
-    <div class="proto">Heavy in each hand, walk or hold. Goal: <b>50% BW per hand for 1:00</b>. Log the per-hand weight and time held.</div>
+    <div class="proto">Heavy in each hand, walk or hold. Goal: <b>${BW/2}kg per hand for 1:00</b>, checkpoints at 0:20 and 0:40. Log the per-hand weight and time held.</div>
+    <div class="proto" data-maint style="margin-top:10px;display:none"></div>
     <div class="last" data-last></div>
     <div class="runrow" style="margin-top:12px">
       <div><label class="field-lab">Kg per hand</label><input type="number" inputmode="decimal" placeholder="0" data-cw></div>
@@ -1485,7 +1577,9 @@ function carryCard(){
 }
 async function refreshCarry(card){
   const log=await loadLog('carry');
-  const hl=await carryLight();
+  const mi=await maintInfo('carry'), miEl=card.querySelector('[data-maint]');
+  if(miEl){ miEl.style.display=mi?'':'none'; if(mi) miEl.innerHTML=mi.txt; }
+  const hl=await withMaint('carry', await carryLight());
   const tle=card.querySelector('[data-tl]'); if(tle){ tle.className='tl tl-'+hl.c; tle.title=hl.why; }
   card.style.borderLeft='4px solid '+TLC[hl.c];
   const lastEl=card.querySelector('[data-last]');
@@ -1511,53 +1605,65 @@ async function refreshCarry(card){
 // ---------- goals ----------
 async function goalsCard(){
   const card=document.createElement('div'); card.className='card comp';
-  const gw=await loadLog('weighin');
-  const bw=gw.length? wTotal(gw[0]) : null;
-  if(!bw){
-    card.innerHTML=`<div class="card-top"><div class="ex-name">Goals</div><div class="badge comp">Bodyweight-based</div></div><div class="empty">Log a weigh-in to activate goals.</div>`;
-    return card;
-  }
-  // evidence-based current strength: a heavy-tested max converts 3RM→1RM (×1.1);
-  // a lift never tested heavy uses Epley on its best actual logged set instead
+  const bw=BW;
+  // evidence-based current strength, used only until the first set at target weight is logged
   const ev=async(id)=>{
     const log=await loadLog(id);
     const mx=currentMax(log,5,10);
-    if(mx&&mx.proven!=null) return {one:mx.proven*1.1, three:mx.proven, txt:`proven ${mx.proven}kg × 3`};
+    if(mx&&mx.proven!=null) return {one:mx.proven*1.1, txt:`proven ${mx.proven}kg × 3`};
     let ep=0,bs=null; mergeSessions(log).forEach(e=>{const b=bestSet(e); if(b&&b.w&&b.reps){const v=b.w*(1+b.reps/30); if(v>ep){ep=v;bs=b;}}});
     if(!ep) return null;
-    return {one:ep, three:ep/1.1, txt:`best ${bs.w}kg × ${bs.reps} (untested)`};
+    return {one:ep, txt:`best ${bs.w}kg × ${bs.reps}`};
   };
   const bestV=async(id)=>{ const lg=await loadLog(id); let b=0; lg.forEach(en=>(en.sets||[]).forEach(x=>{if((x.v||0)>b)b=x.v;})); return b; };
-  // a goal is DONE only when a qualifying set is actually in the log
-  const demoSet=async(id,wNeed,rNeed)=>{ const lg=await loadLog(id); return lg.some(e=>(e.sets||[]).some(x=>x.w!=null&&x.w>=wNeed-1e-9&&(effReps(x)||0)>=rNeed)); };
   const rows=[];
-  const add=(name,target,cur,goal,curTxt,done,light)=>{ const pct=done?100:((cur!=null&&goal>0)? Math.min(100,cur/goal*100):0); rows.push({name,target,curTxt,pct,done:!!done,lc:done?'green':((light&&light.c)||'grey')}); };
-  let v;
-  v=await ev('incpress'); add('Bench Press','BW × 10', v?v.one:null, bw*(1+10/30), v?`${v.txt} · goal set: ${Math.round(bw)}kg × 10`:'no data', await demoSet('incpress', bw, 10), await liftLight('incpress',5,10));
-  v=await ev('squat');    add('Squat','150% BW × 3', v?v.three:null, 1.5*bw, v?`${v.txt} · goal set: ${Math.round(1.5*bw)}kg × 3`:'no data', await demoSet('squat', 1.5*bw, 3), await liftLight('squat',5,10));
-  v=await ev('dead');     add('Deadlift','200% BW × 3', v?v.three:null, 2*bw, v?`${v.txt} · goal set: ${Math.round(2*bw)}kg × 3`:'no data', await demoSet('dead', 2*bw, 3), await liftLight('dead',5,10));
-  v=await ev('ohp');      add('Overhead Press','50% BW × 10', v?v.one:null, 0.5*bw*(1+10/30), v?`${v.txt} · goal set: ${Math.round(0.5*bw)}kg × 10`:'no data', await demoSet('ohp', 0.5*bw, 10), await liftLight('ohp',5,10));
-  v=await ev('row_bb');   add('Barbell Row','50% BW × 25', v?v.one:null, 0.5*bw*(1+25/30), v?`${v.txt} · goal set: ${Math.round(0.5*bw)}kg × 25`:'log barbell rows to start', await demoSet('row_bb', 0.5*bw, 25), await liftLight('row_bb',5,10));
-  const fpu=await focusInfo(FOCUS[2]); const pb=Math.max(await bestV('pullup'), fpu.best||0);
-  const pGoal = pb>=10 ? 25 : 10;
-  add('Pull-ups', pb>=10 ? '10 ✓ · 25 unbroken' : '10 checkpoint → 25', pb, pGoal, `${pb} / ${pGoal} reps${pb>=10?' · checkpoint 10 reached':''}`, pb>=25, fpu.tests.length? await focusLight(FOCUS[2]) : await trackLight('pullup'));
-  for(const f of FOCUS.slice(0,2)){ const fi=await focusInfo(f); add(f.name, f.target+' unbroken', fi.best, f.target, fi.best!=null? `best ${fi.best} / ${f.target}` : 'no test yet', fi.done, await focusLight(f)); }
-  const db=await bestV('dips_bw'); add('Dips','BW × 25', db, 25, `${db} / 25 reps`, db>=25, await trackLight('dips_bw'));
-  const hang=await bestV('pullup_hang'); add('Dead Hang','2:00 hold', hang, 120, `${hang}s / 120s`, hang>=120, await trackLight('pullup_hang'));
-  const cl=await loadLog('carry');
-  let cb=null; cl.forEach(e=>{ const sc=Math.min((e.w||0)/(0.5*bw), (e.sec||0)/60); if(!cb||sc>cb.sc) cb={sc,e}; });
-  add("Farmer's Carry",'50% BW/hand × 1:00', cb?cb.sc:null, 1, cb?`best ${cb.e.w}kg × ${cb.e.sec}s (need ${Math.round(0.5*bw)}kg × 60s)`:'no carries logged', !!(cb&&cb.sc>=1), await carryLight());
+  const add=(name,target,pct,curTxt,done,light)=>{ const lc0=(light&&light.c)||'grey'; rows.push({name,target,curTxt:curTxt+(done&&light&&lc0!=='grey'?' · '+light.why:''),pct:done?100:Math.max(0,Math.min(100,pct||0)),done:!!done,lc:done?(lc0==='grey'?'green':lc0):lc0}); };
+  const cps=(r)=>CPS.map(c=>r>=c? c+'✓':c).join(' → ');
+  // weighted lift: reps count only in a set at or above the target weight
+  const lift=async(name,id,W,light)=>{
+    light=await withMaint(id, light);
+    const r=bestAt(await loadLog(id), W), next=CPS.find(c=>r<c)||25;
+    if(r>0){ add(name, `${W}kg × ${cps(r)}`, r/next*100, `best ${r} reps at ${W}kg · next checkpoint ${W}kg × ${next}`, r>=25, light); return; }
+    const v=await ev(id);
+    add(name, `${W}kg × ${cps(0)}`, v? Math.min(95, v.one/(W*(1+5/30))*100) : 0, (v? v.txt : 'no data')+` · first checkpoint ${W}kg × 5`, false, light);
+  };
+  // bodyweight reps: locked until the machine version reaches BW kg × 25
+  const bwMove=async(slot)=>{
+    const sl=SLOTS[slot];
+    if(!UNL[slot]){
+      let bs=null; (await loadLog(sl.machine)).forEach(e=>(e.sets||[]).forEach(x=>{ if(x.w==null||!effReps(x)) return; const sc=Math.min(1,x.w/bw)*Math.min(1,effReps(x)/25); if(!bs||sc>bs.sc) bs={sc,x}; }));
+      add('🔒 '+sl.bname, `unlock: ${sl.mname} ${bw}kg × 25`, bs? bs.sc*100 : 0, bs? `closest ${bs.x.w}kg × ${effReps(bs.x)} · then ${cps(0)} reps bodyweight` : `log ${sl.mname} to start · then ${cps(0)} reps bodyweight`, false, await liftLight(sl.machine,5,10));
+      return;
+    }
+    const r=await bestV(sl.bw), next=CPS.find(c=>r<c)||25;
+    add(sl.bname, `bodyweight × ${cps(r)}`, r/next*100, `best ${r} reps · next checkpoint ${next}`, r>=25, await withMaint(sl.bw, await trackLight(sl.bw)));
+  };
+  await lift('Bench Press','incpress', bw, await liftLight('incpress',5,10));
+  await lift('Squat','squat', 1.5*bw, await liftLight('squat',5,10));
+  await lift('Deadlift','dead', 2*bw, await liftLight('dead',5,10));
+  await lift('Overhead Press','ohp', 0.5*bw, await liftLight('ohp',5,10));
+  await lift('Barbell Row','row_bb', 0.5*bw, await liftLight('row_bb',5,10));
+  await lift('Lunges','lunge', 0.75*bw, await liftLight('lunge',5,10));
+  await bwMove('pull'); await bwMove('chin'); await bwMove('dip');
+  { // farmer's carry: seconds count only at or above 50 kg per hand
+    const cl=await loadLog('carry'), W=0.5*bw, CS=[20,40,60];
+    let sec=0, topW=0; cl.forEach(e=>{ if((e.w||0)>topW) topW=e.w; if((e.w||0)>=W-1e-9 && (e.sec||0)>sec) sec=e.sec; });
+    const next=CS.find(c=>sec<c)||60, ticks=CS.map(c=>(sec>=c? fmtMS(c)+'✓':fmtMS(c))).join(' → ');
+    add("Farmer's Carry", `${W}kg/hand × ${ticks}`, sec>0? sec/next*100 : Math.min(95, topW/W*100), sec>0? `best ${sec}s at ${W}kg · next checkpoint ${fmtMS(next)}` : (topW? `heaviest ${topW}kg per hand · first checkpoint ${W}kg × 0:20` : 'no carries logged'), sec>=60, await withMaint('carry', await carryLight()));
+  }
+  for(const f of FOCUS){ const fi=await focusInfo(f); add(f.name, f.target+' unbroken', fi.best!=null? fi.best/f.target*100 : 0, fi.best!=null? `best ${fi.best} / ${f.target}` : 'no test yet', fi.done, await focusLight(f)); }
+  const hang=await bestV('pullup_hang'); add('Dead Hang','2:00 hold', hang/120*100, hang? `best ${fmtMS(hang)} / 2:00 · test whenever you like (＋EX tab)` : 'no test yet · test whenever you like (＋EX tab)', hang>=120, await trackLight('pullup_hang'));
   // running goals — progress measured against goal pace (goal pace / your pace)
   const pk=await loadLog('sat');
   const best5=pk.length? pk.filter(e=>e.distance>=4.9).reduce((a,e)=>(!a||e.sec<a.sec)?e:a,null) : null;
-  add('5 km','sub 25:00', best5? (1500/best5.sec*100):null, 100, best5? `PB ${fmtMS(best5.sec)} (${fmtDate(best5.date)}) / 25:00` : 'no 5 km logged', !!(best5&&best5.sec<=1500), await parkrunLight());
+  add('5 km','sub 25:00', best5? (1500/best5.sec*100):0, best5? `PB ${fmtMS(best5.sec)} (${fmtDate(best5.date)}) / 25:00` : 'no 5 km logged', !!(best5&&best5.sec<=1500), await parkrunLight());
   const rl=await loadLog('run');
   const longs=rl.filter(e=>(e.kind||'run')==='run' && e.distance>=10);
   const bestLong=longs.length? longs.reduce((a,e)=>(!a||e.pace<a.pace)?e:a,null):null;
   const goalPace=7200/21.1; // 5:41/km for sub-2hr half
   const realHalf=rl.some(e=>(e.kind||'run')==='run'&&e.distance>=21&&e.sec<=7200);
-  add('Half marathon','sub 2:00:00', bestLong? (goalPace/bestLong.pace*100):null, 100, bestLong? `best 10km+ pace ${fmtPace(bestLong.pace)}/km · need ${fmtPace(goalPace)}/km over 21.1km` : 'log a 10 km+ run to start tracking', realHalf, trendLight(longs.map(e=>-e.pace), 10));
-  card.innerHTML=`<div class="card-top"><div class="ex-name">Goals</div><div class="badge comp">@ BW ${bw}kg</div></div>`+
+  add('Half marathon','sub 2:00:00', bestLong? (goalPace/bestLong.pace*100):0, bestLong? `best 10km+ pace ${fmtPace(bestLong.pace)}/km · need ${fmtPace(goalPace)}/km over 21.1km` : 'log a 10 km+ run to start tracking', realHalf, trendLight(longs.map(e=>-e.pace), 10));
+  card.innerHTML=`<div class="card-top"><div class="ex-name">Goals</div><div class="badge comp">BW fixed ${bw}kg</div></div>`+
     rows.map(r=>`<div style="margin-top:12px">
       <div style="display:flex;justify-content:space-between;align-items:baseline;font-family:'JetBrains Mono',monospace;font-size:11px">
         <span style="color:var(--ink)"><span class="tl tl-${r.lc}" style="margin-left:0;margin-right:6px"></span>${r.name} <span style="color:var(--muted)">· ${r.target}</span></span>
@@ -1566,8 +1672,24 @@ async function goalsCard(){
       <div class="wkbar" style="margin-top:5px"><div class="wkbar-fill" style="width:${r.pct}%;background:${TLC[r.lc]}"></div></div>
       <div style="font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--muted);margin-top:3px">${r.curTxt}</div>
     </div>`).join('')+
-    `<div class="proto" style="margin-top:13px">Standard: controlled up &amp; down — no yanking or jerking. Targets move with your bodyweight: as you cut, they come closer.</div>`;
+    `<div class="proto" style="margin-top:13px">Standard: controlled up &amp; down, no yanking or jerking. Every target is set off a fixed ${bw}kg bodyweight. Checkpoints at 5 and 10 reps, goal 25. The bar shows progress to the next checkpoint.</div>`;
   return card;
+}
+// flag for review when squat or deadlift reaches its 5 rep checkpoint
+const REVIEW=[{id:'squat',name:'Squat',w:1.5*BW},{id:'dead',name:'Deadlift',w:2*BW}];
+async function reviewCards(){
+  const ack=(await sget('reviewAck'))||{}; const out=[];
+  for(const r of REVIEW){
+    if(ack[r.id]) continue;
+    if(bestAt(await loadLog(r.id), r.w)<5) continue;
+    const card=document.createElement('div'); card.className='card'; card.style.borderColor='var(--heavy)';
+    card.innerHTML=`<div class="card-top"><div class="ex-name" style="color:var(--heavy)">⚠ Review ${r.name} target</div></div>
+      <div class="proto"><b>${r.name} ${r.w}kg × 5 reached.</b> You asked to be flagged here. The next checkpoints are 10 and 25 reps at this load. Form breaks down well before 25 at this weight and the lower back takes the cost. Decide now whether 25 stays the goal or the target is capped.</div>
+      <button class="save" style="width:100%;margin-top:11px">Reviewed</button>`;
+    card.querySelector('button').onclick=async()=>{ const a=(await sget('reviewAck'))||{}; a[r.id]=todayISO(); await sset('reviewAck',a); render(); };
+    out.push(card);
+  }
+  return out;
 }
 
 // ---------- scorecard ----------
@@ -1576,12 +1698,13 @@ function scoreSection(){
   (async()=>{
     const fat=await countDeloads();
     if(fat.n>=2) wrap.appendChild(fatigueCard(fat));
+    (await reviewCards()).forEach(x=>wrap.appendChild(x));
     wrap.appendChild(await goalsCard());
     const sc=document.createElement('div'); sc.className='card';
     sc.innerHTML='<div class="card-top"><div class="ex-name">Strength</div><div class="badge comp">Proven → target</div></div><div data-rows></div><div class="proto" style="margin-top:8px"><span class="tl tl-green" style="margin-left:0"></span> on track &nbsp;&nbsp;<span class="tl tl-yellow" style="margin-left:0"></span> holding &nbsp;&nbsp;<span class="tl tl-red" style="margin-left:0"></span> falling behind &nbsp;&nbsp;<span class="tl tl-grey" style="margin-left:0"></span> building</div>';
     const rows=sc.querySelector('[data-rows]');
     for(const plan of PLANS){
-      for(const ex of plan.exercises){
+      for(const ex of planExercises(plan)){
         let v=null;
         if(ex.variants){ const key=state.variant[ex.id]||ex.variants[0].key; v=ex.variants.find(x=>x.key===key)||ex.variants[0]; }
         const isTrack = ex.track || (v&&v.mode==='track');
@@ -1638,9 +1761,9 @@ function scoreSection(){
     const pc=document.createElement('div'); pc.className='card';
     let frows='';
     for(const f of FOCUS){ const fi=await focusInfo(f); const fl=await focusLight(f);
-      frows+=`<div class="entry"><div class="dt">${f.name}</div><div class="v"><span style="color:${TLC[fl.c]}">${fi.max!=null? fi.max+' / '+f.target : '—'}</span>${tlDot(fl)}</div></div>`; }
+      frows+=`<div class="entry"><div class="dt">${f.name}</div><div class="v"><span style="color:${TLC[fl.c]}">${fi.max!=null? (fi.st.total!=null? fi.st.total+' a day · ':'')+'max '+fi.max+' / '+f.target : '—'}</span>${tlDot(fl)}</div></div>`; }
     const dst=await dailyStatus(), dl=dailyLightOf(dst), fss=await fastStatus(), fsl=await fastLight();
-    pc.innerHTML=`<div class="card-top"><div class="ex-name">Focus &amp; Daily</div><div class="badge comp">Unbroken max</div></div>${frows}
+    pc.innerHTML=`<div class="card-top"><div class="ex-name">Focus &amp; Daily</div><div class="badge comp">Daily total · max</div></div>${frows}
       <div class="entry"><div class="dt">Daily Four</div><div class="v"><span style="color:${TLC[dl.c]}">day ${dst.day} · best ${dst.best}</span>${tlDot(dl)}</div></div>
       <div class="entry"><div class="dt">Fasting</div><div class="v"><span style="color:${TLC[fsl.c]}">week ${fss.weekDone?'✓':'·'} · month ${fss.monthDone?'✓':'·'}</span>${tlDot(fsl)}</div></div>`;
     wrap.appendChild(pc);
@@ -1696,8 +1819,8 @@ function dailyCard(){
     const st=await dailyStatus(), lt=dailyLightOf(st), log=await loadLog('daily');
     const today=todayISO(), yest=addDaysISO(today,-1);
     const r=log.find(e=>e.date===view)||{};
-    const cf=await currentFocus();
-    const pushLabel = cf ? `${cf.f.name} sets` : 'Focus exercise maintenance';
+    const fa=await focusActive(); const fn=FOCUS.filter(f=>fa[f.id]).map(f=>f.name);
+    const pushLabel = fn.length ? `Focus: ${fn.join(' / ')}${fn.length>1?' (any one)':''}` : 'Focus exercise';
     const msg = !st.started ? 'Tick your first item to start day 1.'
       : lt.c==='red' ? 'Tripped yesterday. Back to day 1, go again.'
       : lt.c==='yellow' ? 'Slipped yesterday. Today has to be green.'
@@ -1718,49 +1841,96 @@ function dailyCard(){
   return card;
 }
 
-// ---------- focus exercise: 100 push ups → 200 squats → 25 pull ups (unbroken) ----------
+// ---------- focus program: push ups 100, squats 200, sit ups 200 (unbroken) ----------
+// Phase 1: 5 sets, daily total +inc a day until 5 x p1. Check ins only measure.
+// Phase 2: 5 sets from 50% of the check in max, then +inc a day.
+// Achieved: hit the target once every 7 days. Fall short and Phase 2 restarts from that result.
 const FOCUS=[
-  {id:'pushups', key:'focus_pushups', name:'Push ups', target:100, pct:.5, sets:5, cue:'Body straight, chest to a fist from the floor, breathe in on the way down. Keep sets short of failure on bench and press days.'},
-  {id:'squats',  key:'focus_squats',  name:'Squats',   target:200, pct:.5, sets:5, cue:'Hip crease below the knee, heels down, steady tempo. Easy the day before a long run or hills. Back off if the foot complains.'},
-  {id:'pullups', key:'focus_pullups', name:'Pull ups', target:25, checkpoint:10, pct:.4, sets:5, everyOther:true, cue:'Dead hang to chin over bar, no kipping. Every second day only. Keep it light on row and pulldown days.'},
+  {id:'pushups', key:'focus_pushups', name:'Push ups', target:100, inc:1, p1:20, early:25, cue:'Body straight, chest to a fist from the floor, breathe in on the way down. Finish every set with reps left.'},
+  {id:'squats',  key:'focus_squats',  name:'Squats',   target:200, inc:2, p1:40, early:50, cue:'Hip crease below the knee, heels down, steady tempo. Easy the day before a long run or hills. Back off if the foot complains.'},
+  {id:'situps',  key:'focus_situps',  name:'Sit ups',  target:200, inc:2, p1:40, early:50, cue:'Feet flat, shoulder blades touch the floor, chest to knees, no pulling on the neck. Steady tempo, do not bounce.'},
 ];
+const FSETS=5;
+let FOCUS_ACTIVE=null;
+async function focusActive(){
+  if(!FOCUS_ACTIVE){
+    FOCUS_ACTIVE=await sget('focusActive');
+    if(!FOCUS_ACTIVE){ FOCUS_ACTIVE={}; let any=false; for(const f of FOCUS){ if((await loadLog(f.key)).length){ FOCUS_ACTIVE[f.id]=true; any=true; } } if(!any) FOCUS_ACTIVE.pushups=true; }
+  }
+  return FOCUS_ACTIVE;
+}
+function splitSets(total){ const b=Math.floor(total/FSETS), r=total%FSETS; return Array.from({length:FSETS},(_,i)=>b+(i<r?1:0)); }
+function sumSets(e){ return (e.sets||[]).reduce((a,b)=>a+(+b||0),0); }
+// replay the whole log to work out today's target
+function focusState(f, log, today){
+  const es=log.filter(e=>e.date&&e.date<=today).sort((a,b)=> a.date<b.date?-1 : a.date>b.date?1 : ((a.type==='test'?0:1)-(b.type==='test'?0:1)));
+  const dates=new Set(es.map(e=>e.date));
+  const P1=FSETS*f.p1;
+  const S={total:null,lastSets:null,phase:1,short:0,max:null,best:null,lastTest:null,pending:null,achieved:false,lastHit:null,mode:'build',hist:[],why:''};
+  const missed=(from,to)=>{ let m=0; for(let d=addDaysISO(from,1); d<to && m<3; d=addDaysISO(d,1)){ if(!dates.has(d)) m++; } return m; };
+  const anchorOf=(reps)=>FSETS*Math.max(1,Math.round(reps*0.5));
+  const prescribe=(date)=>{
+    if(S.pending!=null){ S.why='set from 50% of your check in max'; return S.pending; }
+    if(S.total==null){ if(S.max==null) return null; S.why='starting point: a quarter of your first check in'; return Math.min(P1, FSETS*Math.max(1,Math.floor(S.max/4))); }
+    const m=missed(S.lastSets,date);
+    let t=S.total+f.inc*(m===1?2:1);
+    S.why = m===1 ? 'includes catch up for one missed day' : (m>=2 ? 'no catch up after consecutive misses' : `+${f.inc} on your last total`);
+    if(S.phase===1 && t>P1) t=P1;
+    return t;
+  };
+  for(const e of es){
+    if(e.type==='test'){
+      S.max=e.reps; S.best=Math.max(S.best||0,e.reps); S.lastTest=e.date;
+      if(e.reps>=f.target){ S.achieved=true; S.lastHit=e.date; S.mode='maintain'; S.pending=null; }
+      else if(S.achieved){ S.mode='rebuild'; S.phase=2; S.pending=anchorOf(e.reps); }
+      else if(S.phase===2){ const a=anchorOf(e.reps); if(S.total==null || a>S.total || S.short>=3) S.pending=a; }
+      S.short=0;
+    } else {
+      const p=prescribe(e.date), sum=sumSets(e);
+      if(p!=null && sum<p) S.short++;
+      S.hist.push({date:e.date,total:sum,target:p});
+      S.total=sum; S.lastSets=e.date; S.pending=null;
+      if(S.phase===1 && sum>=P1){ S.phase=2; if(S.max!=null){ const a=anchorOf(S.max); if(a>S.total) S.pending=a; } }
+    }
+  }
+  S.doneToday=dates.has(today);
+  S.setsToday=es.some(e=>e.date===today&&e.type!=='test');
+  S.target = S.setsToday ? null : prescribe(today);
+  S.every=(S.best||0)<f.early?14:28;
+  S.sinceTest=S.lastTest? daysBetween(S.lastTest,today) : null;
+  S.checkDue = S.lastTest==null || S.sinceTest>=S.every;
+  S.checkOver = S.lastTest!=null && S.sinceTest>=S.every+7;
+  S.sinceHit=S.lastHit? daysBetween(S.lastHit,today) : null;
+  return S;
+}
 async function focusInfo(f){
   const log=await loadLog(f.key);
   const tests=log.filter(e=>e.type==='test');
   const max=tests.length?tests[0].reps:null;
   const best=tests.length?Math.max(...tests.map(e=>e.reps)):null;
-  return {log, tests, max, best, done: best!=null && best>=f.target};
-}
-async function currentFocus(){ for(const f of FOCUS){ const i=await focusInfo(f); if(!i.done) return {f,i}; } return null; }
-function focusPlan(f,i){
-  const today=todayISO();
-  if(i.max==null) return {kind:'test', text:'Baseline test: one unbroken set, as many as you can with good form. Everything builds from this number.'};
-  const since=daysBetween(i.tests[0].date,today);
-  const doneToday=i.log.some(e=>e.date===today);
-  if(f.everyOther && !doneToday){
-    const lastSets=i.log.find(e=>e.type!=='test');
-    if(lastSets && daysBetween(lastSets.date,today)===1) return {kind:'rest', since, text:'Rest day for pull ups. A couple of dead hangs keeps the habit going.'};
-  }
-  if(f.id==='pullups' && i.max<5) return {kind:'sets', since, sets:[3,3,3,3,3], text:'Max under 5, so slow negatives: jump to the top, lower over 5 seconds. 5 × 3.'};
-  const wk=Math.min(2,Math.floor(since/7));
-  const r=Math.max(1,Math.round(i.max*f.pct)+wk);
-  return {kind:'sets', since, sets:Array(f.sets).fill(r), text:`${f.sets} × ${r}, easy. Finish every set with reps left.${wk?` Includes +${wk} a set since your last test.`:''}`};
+  return {log, tests, max, best, done: best!=null && best>=f.target, st:focusState(f,log,todayISO())};
 }
 async function focusLight(f){
-  const i=await focusInfo(f); const t=i.tests.map(e=>e.reps);
-  if(!t.length) return {c:'grey', why:'no test yet'};
-  const age=daysBetween(i.tests[0].date,todayISO());
-  if(i.done){
-    if(t[0]<f.target) return {c:'yellow', why:'below goal, keep maintaining'};
-    if(age>35) return {c:'yellow', why:'monthly retest overdue'};
-    return {c:'green', why:'goal met, maintaining'};
+  const act=await focusActive(); const i=await focusInfo(f), S=i.st;
+  if(!i.log.length) return {c:'grey', why: act[f.id]?'no check in yet':'paused'};
+  if(S.mode==='maintain'){
+    if(S.sinceHit>7) return {c:'red', why:'weekly target overdue'};
+    if(S.sinceHit>=6) return {c:'yellow', why:'weekly target due'};
+    return {c:'green', why:'goal held'};
   }
-  if(t.length<2) return {c:'grey', why:'baseline set'};
-  if(t[0]<t[1]) return {c:'red', why:'max dropped'};
-  if(t.length>=3 && t[0]<=t[1] && t[1]<=t[2]) return {c:'red', why:'two retests without improving'};
-  if(t[0]===t[1]) return {c:'yellow', why:'same as last test'};
-  if(age>21) return {c:'yellow', why:'retest overdue'};
-  return {c:'green', why:'new max'};
+  if(!act[f.id]) return {c:'grey', why:'paused'};
+  const pre = S.mode==='rebuild' ? 'rebuilding: ' : '';
+  const t=i.tests.map(e=>e.reps);
+  if(S.mode!=='rebuild' && t.length>=2 && t[0]<t[1]) return {c:'red', why:'check in went backwards'};
+  const h=S.hist;
+  if(h.length<3) return {c: S.mode==='rebuild'?'yellow':'grey', why: pre+'building baseline'};
+  const last=h[h.length-1], prev=h[h.length-2];
+  if(last.total<prev.total) return {c:'red', why: pre+'daily total dropped'};
+  if(daysBetween(last.date,todayISO())>=3) return {c:'yellow', why: pre+'missed days'};
+  const cut=addDaysISO(last.date,-7); let ref=null; for(const x of h){ if(x.date<=cut) ref=x; }
+  if(ref && last.total<=ref.total) return {c:'yellow', why: pre+'flat for a week'};
+  if(S.checkOver) return {c:'yellow', why: pre+'check in overdue'};
+  return {c: S.mode==='rebuild'?'yellow':'green', why: pre+'daily total rising'};
 }
 async function saveFocus(f, entry){
   const log=await loadLog(f.key);
@@ -1770,88 +1940,87 @@ async function saveFocus(f, entry){
 }
 function focusCard(){
   const card=document.createElement('div'); card.className='card pushcard';
-  let mode=null;
+  let mode=null, modeFor=null;
   const draw=async()=>{
-    const cf=await currentFocus();
-    const infos=[]; for(const f of FOCUS) infos.push({f, i:await focusInfo(f)});
-    const seq=`<div class="fseq">${infos.map(x=>`<div class="${x.i.done?'ok':(cf&&cf.f.id===x.f.id?'now':'')}">${x.i.done?'✓ ':''}${x.f.name} ${x.f.target}</div>`).join('')}</div>`;
-    const maint=infos.filter(x=>x.i.done);
-    const maintHtml=maint.length? `<div class="proto" style="margin-top:12px"><b>Maintenance</b>: one set of half the goal twice a week, retest monthly.</div>`+maint.map(x=>{
-      const age=daysBetween(x.i.tests[0].date,todayISO());
-      return `<div class="mrow"><span>${x.f.name} <b>${x.i.max}</b> · ${age>30?'<span style="color:#ffd23c">retest due</span>':'retest in '+(30-age)+'d'}</span><input type="number" inputmode="numeric" placeholder="reps" data-mt="${x.f.id}"><button class="save" data-mb="${x.f.id}">Retest</button></div>`; }).join('') : '';
-    if(!cf){
-      card.style.borderLeft='4px solid '+TLC.green;
-      card.innerHTML=`<div class="card-top"><div class="ex-name">Focus Exercise</div><div class="badge comp">All three done</div></div>${seq}${maintHtml}`;
-      wireMaint(card, infos); return;
-    }
-    const {f,i}=cf, plan=focusPlan(f,i), lt=await focusLight(f);
-    if(mode===null) mode = plan.kind==='test' ? 'test' : 'sets';
+    const act=await focusActive(), today=todayISO();
+    const infos=[]; for(const x of FOCUS) infos.push({f:x, i:await focusInfo(x)});
+    const f=FOCUS.find(x=>x.id===state.focusView) || FOCUS.find(x=>act[x.id]) || FOCUS[0];
+    const i=infos.find(x=>x.f.id===f.id).i, S=i.st, on=!!act[f.id], lt=await focusLight(f);
+    if(modeFor!==f.id){ mode=null; modeFor=f.id; }
+    const seq=`<div class="fseq">${infos.map(x=>`<div data-fv="${x.f.id}" class="${x.f.id===f.id?'now':''}${x.i.done?' ok':''}${act[x.f.id]?'':' off'}">${x.i.st.doneToday?'● ':''}${x.i.done?'✓ ':''}${x.f.name} ${x.f.target}</div>`).join('')}</div>`;
+    if(mode===null) mode = (S.mode==='maintain' || S.max==null || (S.checkDue && !S.doneToday)) ? 'test' : 'sets';
     card.style.borderLeft='4px solid '+TLC[lt.c];
-    const pct=i.max!=null? Math.min(100,i.max/f.target*100):0;
-    const goalTxt = f.checkpoint && (i.best||0)<f.checkpoint ? `${f.checkpoint} checkpoint → ${f.target}` : `${f.target} unbroken`;
-    let status='';
-    if(i.max==null) status='<span>No test yet.</span>';
-    else { const s=plan.since; status=`Max <b>${i.max}</b> <span>(${fmtDate(i.tests[0].date)})</span> · `+(s>21?'<b style="color:#ffd23c">retest overdue</b>':s>=14?'<b>retest available</b>':`<span>retest in ${14-s}d</span>`); }
-    const doneToday=i.log.some(e=>e.date===todayISO());
-    const setsUI = plan.kind==='rest'
-      ? `<div class="proto">${plan.text}</div>`
-      : `<div class="proto">${plan.text}</div><div class="fsets">${(plan.sets||[0,0,0,0,0]).map((t,n)=>`<div><label class="field-lab">Set ${n+1}</label><input type="number" inputmode="numeric" value="${t||''}" data-s="${n}"></div>`).join('')}</div>`;
-    const testUI = `<div class="proto">One unbroken set. Stop when form breaks or you pause at the top for more than a breath.</div>
+    const pct=i.best!=null? Math.min(100,i.best/f.target*100):0;
+    const P1=FSETS*f.p1;
+    const phaseTxt = S.mode==='maintain' ? `<b>Goal achieved.</b> Hit ${f.target} unbroken once every 7 days. Last hit ${fmtDate(S.lastHit)}${S.sinceHit>7?` · <b style="color:#ff5c5c">overdue by ${S.sinceHit-7}d</b>`:` · due in ${7-S.sinceHit}d`}. Fall short and the daily sets restart from that result.`
+      : S.mode==='rebuild' ? `<b>Rebuilding.</b> The weekly test fell short (${S.max}). 5 sets from 50% of that, +${f.inc} a day, until you hit ${f.target} again.`
+      : S.phase===1 ? `<b>Phase 1.</b> 5 sets, +${f.inc} to the daily total each day, until 5 × ${f.p1} (${P1} a day). Check ins only measure.`
+      : `<b>Phase 2.</b> 5 sets from 50% of your check in max, then +${f.inc} a day.`;
+    let chk='';
+    if(S.max==null) chk='<span>No check in yet.</span>';
+    else if(S.mode!=='maintain') chk=`Max <b>${S.max}</b> <span>(${fmtDate(S.lastTest)})</span> · `+(S.checkOver?'<b style="color:#ffd23c">check in overdue</b>':S.checkDue?'<b>check in due</b>':`<span>check in due in ${S.every-S.sinceTest}d</span>`);
+    else chk=`Max <b>${S.max}</b> <span>(${fmtDate(S.lastTest)})</span>`;
+    const nextT = S.doneToday ? focusState(f,i.log,addDaysISO(today,1)).target : null;
+    let setsUI;
+    if(S.mode==='maintain') setsUI=`<div class="proto">No daily sets while the goal is held. Use Check in for the weekly ${f.target}.</div>`;
+    else if(S.setsToday) setsUI=`<div class="proto"><b>Logged today ✓</b> Total ${S.total}. Tomorrow's target: ${nextT} (${splitSets(nextT).join(', ')}).</div>`;
+    else if(S.doneToday) setsUI=`<div class="proto"><b>Check in done today ✓</b> That is today's exercise. Sets resume tomorrow at ${nextT} (${splitSets(nextT).join(', ')}).</div>`;
+    else if(S.target==null) setsUI=`<div class="proto">Do a check in first. Your starting sets come from that number.</div>`;
+    else setsUI=`<div class="proto"><b>Today: ${S.target} total</b> (${S.why}). Log what you actually did. Tomorrow builds from that.</div>
+      <div class="fsets">${splitSets(S.target).map((t,n)=>`<div><label class="field-lab">Set ${n+1}</label><input type="number" inputmode="numeric" value="${t||''}" data-s="${n}"></div>`).join('')}</div>`;
+    const testUI=`<div class="proto">${S.mode==='maintain'?`Weekly test: ${f.target} unbroken.`:'Check in: one unbroken set, as many as you can with good form.'} Stop when form breaks or you pause for more than a breath. This counts as today's exercise.</div>
       <div><label class="field-lab" style="margin-top:11px">Reps without stopping</label><input type="number" inputmode="numeric" placeholder="0" data-t></div>`;
-    card.innerHTML=`<div class="card-top"><div class="ex-name">Focus · ${f.name}${tlDot(lt)}</div><div class="badge comp">${goalTxt}</div></div>
+    const canLog = on && (mode==='test' || (S.mode!=='maintain' && !S.doneToday && S.target!=null));
+    card.innerHTML=`<div class="card-top"><div class="ex-name">Focus · ${f.name}${tlDot(lt)}</div><div class="badge comp">${f.target} unbroken</div></div>
       ${seq}
       <div class="wkbar"><div class="wkbar-fill" style="width:${pct}%;background:${TLC[lt.c]}"></div></div>
-      <div class="last">${status}${doneToday?' · <b>logged today ✓</b>':''}</div>
-      <div class="seg mini" data-fm style="margin-top:11px"><button data-m="sets" class="${mode==='sets'?'on':''}">Today's sets</button><button data-m="test" class="${mode==='test'?'on':''}">Max test</button></div>
-      ${mode==='test'?testUI:setsUI}
-      ${(mode==='test'||plan.kind!=='rest')?`<div class="row2"><div><label class="field-lab">Date</label><input class="datein" type="date" data-date value="${todayISO()}"></div><button class="save" data-save>Log</button></div>`:''}
-      <div class="proto" style="margin-top:10px">${f.cue}</div>
-      ${maintHtml}
+      <div class="seg mini" data-fa style="margin-top:11px"><button data-a="1" class="${on?'on':''}">Active</button><button data-a="0" class="${on?'':'on'}">Paused</button></div>
+      ${on?`<div class="proto" style="margin-top:10px">${phaseTxt}</div>
+        <div class="last">${chk}</div>
+        <div class="seg mini" data-fm style="margin-top:11px"><button data-m="sets" class="${mode==='sets'?'on':''}">Today's sets</button><button data-m="test" class="${mode==='test'?'on':''}">Check in</button></div>
+        ${mode==='test'?testUI:setsUI}
+        ${canLog?`<div class="row2"><div><label class="field-lab">Date</label><input class="datein" type="date" data-date value="${today}"></div><button class="save" data-save>Log</button></div>`:''}
+        <div class="proto" style="margin-top:10px">${f.cue}</div>`
+      :`<div class="proto" style="margin-top:10px"><b>Paused.</b> No misses counted and no red light. Switch to Active to pick up from your last total${S.total!=null?' ('+S.total+' a day)':''}.</div>`}
       <div class="hist-toggle"><span>Progress &amp; history</span><span class="arr">▾</span></div><div class="hist"></div>`;
+    card.querySelectorAll('[data-fv]').forEach(el=>el.onclick=async()=>{ state.focusView=el.dataset.fv; await saveSettings(); draw(); });
+    card.querySelectorAll('[data-fa] button').forEach(b=>b.onclick=async()=>{ act[f.id]=b.dataset.a==='1'; FOCUS_ACTIVE=act; await sset('focusActive',act); render(); });
     card.querySelectorAll('[data-fm] button').forEach(b=>b.onclick=()=>{ mode=b.dataset.m; draw(); });
     const sv=card.querySelector('[data-save]');
     if(sv) sv.onclick=async()=>{
-      const date=card.querySelector('[data-date]').value||todayISO();
+      const date=card.querySelector('[data-date]').value||today;
       if(mode==='test'){
         const reps=parseInt(card.querySelector('[data-t]').value,10);
         if(!(reps>0)){ toast('Enter your reps'); return; }
         const prevBest=i.best;
         await saveFocus(f,{date,type:'test',reps});
-        toast(reps>=f.target?`${f.name} ${reps}: goal met ✓`:(prevBest!=null&&reps>prevBest?'New max ✓':'Test saved ✓'));
-        mode=null;
+        toast(reps>=f.target?`${f.name} ${reps}: target hit ✓`:(S.achieved?'Fell short. Daily sets restart':(prevBest!=null&&reps>prevBest?'New max ✓':'Check in saved ✓')));
       } else {
         const sets=[...card.querySelectorAll('[data-s]')].map(x=>parseInt(x.value,10)).filter(v=>v>0);
         if(!sets.length){ toast('Enter your sets'); return; }
         await saveFocus(f,{date,type:'sets',sets});
         toast('Saved ✓');
       }
-      render();
+      mode=null; render();
     };
-    wireMaint(card, infos);
     const ht=card.querySelector('.hist-toggle'), hist=card.querySelector('.hist');
     ht.onclick=()=>{ ht.classList.toggle('open'); hist.classList.toggle('open'); state.open[f.key]=hist.classList.contains('open'); };
     if(state.open[f.key]){ ht.classList.add('open'); hist.classList.add('open'); }
     if(!i.log.length){ hist.innerHTML='<div class="empty">Nothing logged yet.</div>'; return; }
+    const dv=S.hist.map(x=>x.total);
+    if(dv.length) hist.appendChild(sparkline(dv, f.name+' daily total', '#48d4ff', 'reps'));
     const tv=i.tests.slice().reverse().map(e=>e.reps);
-    if(tv.length) hist.appendChild(sparkline(tv, f.name+' max (unbroken)', '#cdff3a', 'reps'));
+    if(tv.length) hist.appendChild(sparkline(tv, f.name+' check in max (unbroken)', '#cdff3a', 'reps'));
     i.log.slice(0,14).forEach(e=>{
       const row=document.createElement('div'); row.className='entry';
       const tag=e.type==='test'?'<span class="ph h">MAX</span>':'<span class="ph v">SETS</span>';
-      row.innerHTML=`<div class="dt">${fmtDate(e.date)}${tag}</div><div class="v">${e.type==='test'?e.reps+' reps':e.sets.join(' / ')} <span class="delx">×</span></div>`;
+      row.innerHTML=`<div class="dt">${fmtDate(e.date)}${tag}</div><div class="v">${e.type==='test'?e.reps+' reps':e.sets.join(' / ')+' = '+sumSets(e)} <span class="delx">×</span></div>`;
       row.querySelector('.delx').onclick=async()=>{ const real=await loadLog(f.key); const k=real.indexOf(e); if(k>-1){ real.splice(k,1); await sset('log:'+f.key,real); draw(); } };
       hist.appendChild(row);
     });
   };
   draw();
   return card;
-}
-function wireMaint(card, infos){
-  card.querySelectorAll('[data-mb]').forEach(b=>b.onclick=async()=>{
-    const f=FOCUS.find(x=>x.id===b.dataset.mb);
-    const v=parseInt(card.querySelector(`[data-mt="${f.id}"]`).value,10);
-    if(!(v>0)){ toast('Enter your reps'); return; }
-    await saveFocus(f,{date:todayISO(),type:'test',reps:v}); toast('Retest saved ✓'); render();
-  });
 }
 
 // ---------- long run build (post injury) ----------
@@ -2036,6 +2205,7 @@ function fastSection(){
 // ---------- main render ----------
 async function render(){
   if(window._fastTick){ clearInterval(window._fastTick); window._fastTick=null; }
+  await computeUnlocks();
   renderTabs();
   const c=document.getElementById('content'); c.innerHTML='';
   const plan=PLANS.find(p=>p.id===state.active);
@@ -2048,7 +2218,11 @@ async function render(){
     focus.innerHTML=`<h2>${plan.label}</h2><p>${state.phase==='heavy'?'HEAVY':'VOLUME'} SESSION${state.manualPhase?' · MANUAL':' · AUTO (cycle)'}</p>`;
     c.appendChild(focus);
     c.appendChild(timeCard(plan));
-    plan.exercises.forEach(ex=>c.appendChild(cardFor(ex)));
+    const so=await sessionOrder(plan);
+    const ord=document.createElement('div'); ord.className='proto'; ord.style.margin='0 2px 12px';
+    ord.innerHTML=`<b>Order ${so.k+1} of ${so.n}</b>: ${so.list.map(x=>x.name.replace('Back Squat / Leg Press','Squat').replace('Close-Grip Underhand Pull Down','Close Grip Pull Down')).join(' → ')}. Shifts by one after each heavy and volume pair.`;
+    c.appendChild(ord);
+    so.list.forEach(ex=>c.appendChild(ex.carryItem? carryCard() : cardFor(ex)));
     c.appendChild(focusCard());
     return;
   }
@@ -2064,6 +2238,7 @@ async function render(){
     const fb=await fastBanner(); if(fb) c.appendChild(fb);
     c.appendChild(dailyCard());
     c.appendChild(weekOverview());
+    (await reviewCards()).forEach(x=>c.appendChild(x));
     c.appendChild(recCard());
     const fat=await countDeloads();
     if(fat.n>=2) c.appendChild(fatigueCard(fat));
@@ -2111,7 +2286,6 @@ async function render(){
     c.appendChild(cardioCard());
     c.appendChild(parkrunCard());
     c.appendChild(cindyCard());
-    c.appendChild(carryCard());
     c.appendChild(timeCard({id:'run'}));
     return;
   }
@@ -2122,6 +2296,10 @@ async function render(){
     focus.innerHTML=`<h2>Extra Sessions</h2><p>LOG ANY ACTIVITY</p>`;
     c.appendChild(focus);
     c.appendChild(extraSection());
+    const of=document.createElement('div'); of.className='focus';
+    of.innerHTML=`<h2>Optional Lifts</h2><p>NOT PART OF A, B, C · HISTORY KEPT</p>`;
+    c.appendChild(of);
+    OPTIONAL.forEach(ex=>c.appendChild(cardFor(ex)));
     return;
   }
 }
@@ -2146,7 +2324,7 @@ async function doExport(){
     for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k&&k.startsWith(PREFIX)) data[k]=localStorage.getItem(k); }
     const traffic={};
     const put=(name,l)=>{ traffic[name]=l.c+' | '+l.why; };
-    for(const plan of PLANS){ for(const ex of plan.exercises){
+    for(const plan of PLANS){ for(const ex of planExercises(plan)){
       let v=null; if(ex.variants){ const key=state.variant[ex.id]||ex.variants[0].key; v=ex.variants.find(x=>x.key===key)||ex.variants[0]; }
       put(ex.name+(v?' · '+v.label:''), await liftLightFor(ex));
     }}
@@ -2158,7 +2336,7 @@ async function doExport(){
     put('Runs', await runLight());
     put('Parkrun', await parkrunLight());
     put('Cindy (Build)', await cindyLight('build'));
-    put("Farmer's Carry", await carryLight());
+    put("Farmer's Carry", await withMaint('carry', await carryLight()));
     const blob=new Blob([JSON.stringify({app:'exercise-log',exported:todayISO(),traffic,data},null,1)],{type:'application/json'});
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='exercise-log-backup-'+todayISO()+'.json';
     document.body.appendChild(a); a.click(); a.remove();
@@ -2181,7 +2359,7 @@ document.getElementById('importFile').onchange=(ev)=>{
       if(!keys.length){ toast('Not a valid backup'); return; }
       if(!confirm('Restore '+keys.length+' records? This overwrites matching data on this device.')) return;
       keys.forEach(k=>localStorage.setItem(k,data[k]));
-      Object.keys(logCache).forEach(k=>delete logCache[k]);
+      Object.keys(logCache).forEach(k=>delete logCache[k]); FOCUS_ACTIVE=null;
       toast('Restored ✓'); render();
     }catch(e){ toast('Import failed'); }
   };
@@ -2195,8 +2373,12 @@ document.getElementById('importFile').onchange=(ev)=>{
   if(s&&s.variant) state.variant=s.variant;
   if(s&&s.runKind) state.runKind=s.runKind;
   if(s&&s.runType) state.runType=s.runType;
+  if(s&&s.focusView) state.focusView=s.focusView;
   if(!(await sget('runplan'))) await sset('runplan',{start:todayISO(), startKm:5});
   if(!(await sget('fastplan'))) await sset('fastplan',{start:todayISO()});
+  CYCLE_START=await sget('cycleStartV5');
+  if(!CYCLE_START){ CYCLE_START=todayISO(); await sset('cycleStartV5',CYCLE_START); }
+  await computeUnlocks();
 
   const mig=await sget('migratedV3');
   if(!mig){
