@@ -1786,30 +1786,49 @@ async function setDaily(date,k,v){
   r[k]=v; await sset('log:daily',log);
 }
 // Rules: green = all four. yellow = one missed. red = two missed, or a yellow straight after a yellow.
-// Red restarts the count at day 1 the next day. Days not ticked at all count as misses.
+// Red restarts the count at day 1 the next day.
+// Auto tick: the focus item and the 45 min exercise item tick themselves from what is logged for that date.
+// Catch up window: a day with nothing entered stays "not entered" for DAILY_WINDOW days, then counts as a miss.
+const DAILY_WINDOW=4;
+async function dailyAuto(){
+  const push=new Set(), ex=new Set();
+  for(const f of FOCUS) (await loadLog(f.key)).forEach(e=>{ if(e.date) push.add(e.date); });
+  for(const k of allLogKeys()){
+    if(k==='weighin'||k==='pullup_hang'||k==='pushups'||k==='pushups_tyson'||k.startsWith('focus_')) continue;
+    (await loadLog(k)).forEach(e=>{ if(e.date) ex.add(e.date); });
+  }
+  return {push, ex};
+}
+function dailyEff(r, auto, date){ const o={}; DAILY_ITEMS.forEach(i=>{ const a=!!(auto[i.k]&&auto[i.k].has(date)); o[i.k]= r[i.k]===true || (r[i.k]===undefined && a); }); return o; }
+function dailyEntered(r){ return DAILY_ITEMS.some(i=>r[i.k]!==undefined); }
 async function dailyStatus(){
-  const log=await loadLog('daily'); const today=todayISO();
-  if(!log.length) return {started:false, day:0, best:0, hist:[], last:null};
+  const log=await loadLog('daily'); const today=todayISO(); const auto=await dailyAuto();
+  if(!log.length) return {started:false, day:0, best:0, hist:[], last:null, pending:0, auto};
   const first=log.reduce((a,e)=>e.date<a?e.date:a, log[0].date);
-  let runStart=first, prev=null, best=0; const hist=[];
+  let runStart=first, prev=null, best=0, pending=0, last=null; const hist=[];
   for(let d=first; d<today; d=addDaysISO(d,1)){
     const r=log.find(e=>e.date===d)||{};
-    const miss=DAILY_ITEMS.filter(i=>!r[i.k]).length;
+    if(!dailyEntered(r) && daysBetween(d,today)<=DAILY_WINDOW){ pending++; hist.push({date:d,c:'grey',miss:0,pending:true}); continue; }
+    const eff=dailyEff(r,auto,d);
+    const miss=DAILY_ITEMS.filter(i=>!eff[i.k]).length;
     let c = miss===0?'green':(miss===1?'yellow':'red');
     if(c==='yellow' && prev==='yellow') c='red';
-    hist.push({date:d,c,miss});
+    last={date:d,c,miss}; hist.push(last);
     if(c==='red'){ best=Math.max(best, daysBetween(runStart,d)); runStart=addDaysISO(d,1); }
     prev=c;
   }
   const day=daysBetween(runStart,today)+1;
   best=Math.max(best, day-1);
-  return {started:true, day, best, hist, last:hist.length?hist[hist.length-1]:null, runStart};
+  return {started:true, day, best, hist, last, runStart, pending, auto};
 }
 function dailyLightOf(st){
   if(!st.started) return {c:'grey', why:'not started'};
+  if(st.pending) return {c:'yellow', why:st.pending+(st.pending===1?' day':' days')+' not entered yet'};
   if(!st.last) return {c:'green', why:'day 1 under way'};
-  if(st.last.c==='red') return {c:'red', why:'tripped yesterday, count restarted'};
-  if(st.last.c==='yellow') return {c:'yellow', why:'slipped yesterday, today must be green'};
+  if(st.last.date===addDaysISO(todayISO(),-1)){
+    if(st.last.c==='red') return {c:'red', why:'tripped yesterday, count restarted'};
+    if(st.last.c==='yellow') return {c:'yellow', why:'slipped yesterday, today must be green'};
+  }
   return {c:'green', why:'on track'};
 }
 function dailyCard(){
@@ -1817,25 +1836,30 @@ function dailyCard(){
   let view=todayISO();
   const draw=async()=>{
     const st=await dailyStatus(), lt=dailyLightOf(st), log=await loadLog('daily');
-    const today=todayISO(), yest=addDaysISO(today,-1);
+    const today=todayISO();
     const r=log.find(e=>e.date===view)||{};
+    const eff=dailyEff(r, st.auto, view);
     const fa=await focusActive(); const fn=FOCUS.filter(f=>fa[f.id]).map(f=>f.name);
     const pushLabel = fn.length ? `Focus: ${fn.join(' / ')}${fn.length>1?' (any one)':''}` : 'Focus exercise';
     const msg = !st.started ? 'Tick your first item to start day 1.'
+      : st.pending ? `${st.pending} ${st.pending===1?'day':'days'} not entered. Fill ${st.pending===1?'it':'them'} in within ${DAILY_WINDOW} days or ${st.pending===1?'it counts as a miss':'they count as misses'}.`
       : lt.c==='red' ? 'Tripped yesterday. Back to day 1, go again.'
       : lt.c==='yellow' ? 'Slipped yesterday. Today has to be green.'
       : 'On track. Tick all four today.';
     const passed = st.day>75;
+    const days=[]; for(let n=DAILY_WINDOW;n>=0;n--) days.push(addDaysISO(today,-n));
+    const dlab=(d)=> d===today ? 'Today' : new Date(d+'T00:00:00').toLocaleDateString('en-AU',{weekday:'short'})+' '+d.slice(8);
+    const isPend=(d)=> d<today && !dailyEntered(log.find(e=>e.date===d)||{});
     card.style.borderLeft='4px solid '+TLC[lt.c];
     card.innerHTML=`<div class="card-top"><div class="ex-name">Daily Four${tlDot(lt)}</div><div class="badge comp">${passed?'75 passed ✓':'Count to 75'}</div></div>
-      <div class="dly-head"><div><div class="dly-day">DAY ${st.started?st.day:0}</div><div class="field-lab" style="margin:5px 0 0">${st.best>0?'best run '+st.best+(st.best===1?' day':' days'):''}</div></div>
-        <div class="seg mini" data-dv style="flex:0 1 190px;min-width:0"><button data-d="${yest}" class="${view===yest?'on':''}">Yesterday</button><button data-d="${today}" class="${view===today?'on':''}">Today</button></div></div>
+      <div class="dly-head"><div><div class="dly-day">DAY ${st.started?st.day:0}</div><div class="field-lab" style="margin:5px 0 0">${st.best>0?'best run '+st.best+(st.best===1?' day':' days'):''}</div></div></div>
+      <div class="seg mini" data-dv style="margin-top:10px">${days.map(d=>`<button data-d="${d}" class="${view===d?'on':''}" style="padding-left:2px;padding-right:2px">${isPend(d)?'• ':''}${dlab(d)}</button>`).join('')}</div>
       <div class="dly-msg" style="color:${TLC[lt.c]}">${msg}</div>
-      ${DAILY_ITEMS.map(i=>`<div class="dly-row${r[i.k]?' on':''}" data-k="${i.k}" role="button" tabindex="0"><span class="bx">${r[i.k]?'✓':''}</span><span class="lb">${i.k==='push'?pushLabel:i.label}${i.hint?`<span class="ht">${i.hint}</span>`:''}</span></div>`).join('')}
-      <div class="dly-dots"><span class="cap">Last 14</span>${st.hist.slice(-14).map(h=>`<i style="background:${TLC[h.c]}" title="${fmtDate(h.date)}: ${h.miss} missed"></i>`).join('')||'<span class="cap">nothing yet</span>'}</div>
-      <div class="proto">Green: all four. Yellow: one missed, next day must be green. Red: two missed or two yellows in a row, count restarts.</div>`;
+      ${DAILY_ITEMS.map(i=>`<div class="dly-row${eff[i.k]?' on':''}" data-k="${i.k}" role="button" tabindex="0"><span class="bx">${eff[i.k]?'✓':''}</span><span class="lb">${i.k==='push'?pushLabel:i.label}${eff[i.k]&&r[i.k]===undefined?`<span class="ht">Ticked automatically from your log.</span>`:(i.hint?`<span class="ht">${i.hint}</span>`:'')}</span></div>`).join('')}
+      <div class="dly-dots"><span class="cap">Last 14</span>${st.hist.slice(-14).map(h=>`<i style="background:${TLC[h.c]}" title="${fmtDate(h.date)}: ${h.pending?'not entered':h.miss+' missed'}"></i>`).join('')||'<span class="cap">nothing yet</span>'}</div>
+      <div class="proto">Green: all four. Yellow: one missed, next day must be green. Red: two missed or two yellows in a row, count restarts. Focus and exercise tick themselves when you log them. You have ${DAILY_WINDOW} days to fill in a day (• = not entered) before it counts as a miss.</div>`;
     card.querySelectorAll('[data-dv] button').forEach(b=>b.onclick=()=>{ view=b.dataset.d; draw(); });
-    card.querySelectorAll('.dly-row').forEach(el=>el.onclick=async()=>{ await setDaily(view, el.dataset.k, !r[el.dataset.k]); draw(); });
+    card.querySelectorAll('.dly-row').forEach(el=>el.onclick=async()=>{ await setDaily(view, el.dataset.k, !eff[el.dataset.k]); draw(); });
   };
   draw();
   return card;
@@ -1936,7 +1960,7 @@ async function saveFocus(f, entry){
   const log=await loadLog(f.key);
   log.push(entry); log.sort((a,b)=>a.date<b.date?1:-1);
   await sset('log:'+f.key, log);
-  if(entry.date===todayISO()) await setDaily(entry.date,'push',true);
+  await setDaily(entry.date,'push',true);
 }
 function focusCard(){
   const card=document.createElement('div'); card.className='card pushcard';
