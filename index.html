@@ -613,7 +613,8 @@ function sparkline(vals, caption, color, unit){
     </svg>`;
   return wrap;
 }
-function sparklineRun(vals, caption, color, avgSec){
+function sparklineRun(vals, caption, color, avgSec, sfx){
+  sfx = sfx==null ? '/km' : sfx;
   const w=320,h=70,pad=8;
   const min=Math.min(...vals),max=Math.max(...vals),rng=(max-min)||1;
   const avg = avgSec!=null ? avgSec : vals.reduce((a,b)=>a+b,0)/vals.length;
@@ -622,13 +623,13 @@ function sparklineRun(vals, caption, color, avgSec){
   vals.forEach((v,i)=>{const x=pad+step*i,y=h-pad-((v-min)/rng)*(h-pad*2);d+=(i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)+' ';dots+=`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="${color}"/>`;});
   const wrap=document.createElement('div');wrap.className='chart-wrap';
   const yAvg=(h-pad-((Math.min(Math.max(avg,min),max)-min)/rng)*(h-pad*2)).toFixed(1);
-  wrap.innerHTML=`<div class="chart-cap">${caption} · avg ${fmtPace(avg)}/km · ${fmtPace(min)}→${fmtPace(max)} /km</div>
+  wrap.innerHTML=`<div class="chart-cap">${caption} · avg ${fmtPace(avg)}${sfx} · ${fmtPace(min)}→${fmtPace(max)} ${sfx}</div>
     <svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="none" style="display:block"><line x1="${pad}" x2="${w-pad}" y1="${yAvg}" y2="${yAvg}" stroke="${color}" stroke-width="1" stroke-dasharray="4 4" opacity="0.4"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dots}</svg>`;
   return wrap;
 }
 
 // ---------- tabs ----------
-const TABS=[{id:'today',label:'Today'},{id:'planA',label:'A'},{id:'planB',label:'B'},{id:'planC',label:'C'},{id:'run',label:'Cardio'},{id:'body',label:'Body'},{id:'fast',label:'Fast'},{id:'score',label:'Score'},{id:'extra',label:'＋EX'}];
+const TABS=[{id:'today',label:'Today'},{id:'planA',label:'A'},{id:'planB',label:'B'},{id:'planC',label:'C'},{id:'run',label:'Cardio'},{id:'circuit',label:'Circuit'},{id:'body',label:'Body'},{id:'fast',label:'Fast'},{id:'score',label:'Score'},{id:'extra',label:'＋EX'}];
 function renderTabs(){
   const c=document.getElementById('tabs'); c.innerHTML='';
   TABS.forEach(t=>{
@@ -648,7 +649,7 @@ function allLogKeys(){
   const keys=[];
   PLANS.forEach(p=>p.exercises.forEach(e=>exIds(e).forEach(id=>keys.push(id))));
   OPTIONAL.forEach(e=>exIds(e).forEach(id=>keys.push(id)));
-  keys.push('run','sat','pushups','pushups_tyson','cindy','carry','extra','weighin','focus_pushups','focus_squats','focus_situps','focus_pullups','dips_neg','dips_hold','pullup_hang');
+  keys.push('run','sat','pushups','pushups_tyson','cindy','carry','extra','weighin','fx5','focus_pushups','focus_squats','focus_situps','focus_pullups','dips_neg','dips_hold','pullup_hang');
   PLANS.forEach(p=>keys.push('time:'+p.id)); keys.push('time:run');
   return [...new Set(keys)];
 }
@@ -1245,6 +1246,96 @@ async function refreshCindy(card, level){
   });
 }
 
+// ---------- 5x5 barbell circuit: 5 rounds, no rest, timed start to finish ----------
+// Bar weight is 50% of the current overhead press max, never below the bar.
+function fxPlates(total){ let per=(total-BAR_KG)/2; if(per<1e-9) return 'bar only'; const out=[]; for(const d of [...PLATES,1.25]){ while(per>=d-1e-9){ out.push(d); per-=d; } } return out.join('+'); }
+async function fx5Weight(){
+  const mx=currentMax(await loadLog('ohp'),5,10);
+  return Math.max(BAR_KG, mx? roundTo(mx.max*0.5, 2.5) : BAR_KG);
+}
+// green: faster than last time at this weight, or the weight went up.
+// yellow: slower by up to 2:30. red: more than 2:30 slower (30 s a round).
+async function fx5Light(){
+  const log=await loadLog('fx5');
+  if(!log.length) return {c:'grey', why:'no sessions yet'};
+  if(log.length<2) return {c:'grey', why:'baseline set'};
+  const last=log[0];
+  if(last.w>log[1].w) return {c:'green', why:'bar weight up, new baseline'};
+  const prev=log.slice(1).find(e=>e.w===last.w);
+  if(!prev) return {c:'grey', why:'baseline at this weight'};
+  const d=last.sec-prev.sec;
+  if(d<0) return {c:'green', why:'faster by '+fmtMS(-d)};
+  if(d>150) return {c:'red', why:'slower by '+fmtMS(d)+' (over 2:30)'};
+  return {c:'yellow', why: d===0?'same time as last':'slower by '+fmtMS(d)};
+}
+function fx5Card(){
+  const card=document.createElement('div'); card.className='card comp';
+  const draw=async()=>{
+    if(window._fxTick){ clearInterval(window._fxTick); window._fxTick=null; }
+    const w=await fx5Weight(), run=await sget('fx5run'), log=await loadLog('fx5'), lt=await fx5Light();
+    const mx=currentMax(await loadLog('ohp'),5,10);
+    card.style.borderLeft='4px solid '+TLC[lt.c];
+    const same=log.filter(e=>e.w===w);
+    const lastTxt = log.length ? `<span>Last:</span> <b>${fmtMS(log[0].sec)}</b> @ ${log[0].w}kg <span>(${fmtDate(log[0].date)})</span>`+(same.length?` · <span>best at ${w}kg</span> ${fmtMS(Math.min(...same.map(e=>e.sec)))}`:'')+` · <span style="color:${TLC[lt.c]}">${lt.why}</span>` : '<span>No sessions yet. Your first one sets the baseline.</span>';
+    card.innerHTML=`<div class="card-top"><div class="ex-name">5x5 Barbell${tlDot(lt)}</div><div class="badge comp">5 rounds · timed</div></div>
+      <div class="proto"><b>One round:</b> 5 deadlifts, 5 rows, 5 overhead presses, 5 squats, 5 push ups. <b>5 rounds, no rest</b>, straight into the next. Time runs from start to finish.</div>
+      <div class="sugg">🎯 Bar weight <b>${w}kg</b> (50% of your overhead press max${mx?' of '+mx.max+'kg':''}). It rises as your press does.<div style="margin-top:5px;border-top:1px solid #2a2e2055;padding-top:5px">🏋️ Plates/side (${BAR_KG}kg bar): ${fxPlates(w)}</div></div>
+      <div class="timer" data-fdisp>${run? '…' : '0:00'}</div>
+      <div style="display:flex;gap:8px">
+        ${run? `<button class="tbtn" data-ffin style="flex:2">Finish</button><button class="tbtn" data-fcan style="flex:1;border-color:var(--heavy);color:var(--heavy)">Cancel</button>`
+             : `<button class="tbtn" data-fstart style="flex:1">Start</button>`}
+      </div>
+      <div class="last">${lastTxt}</div>
+      <div class="hist-toggle" data-mt><span>Forgot the timer? Enter a time</span><span class="arr">▾</span></div>
+      <div class="hist" data-mbox>
+        <div class="runrow" style="grid-template-columns:1fr 1fr 1fr;margin-top:10px">
+          <div><label class="field-lab">Min</label><input type="number" inputmode="numeric" placeholder="0" data-fmin></div>
+          <div><label class="field-lab">Sec</label><input type="number" inputmode="numeric" placeholder="0" data-fsec></div>
+          <div><label class="field-lab">Bar kg</label><input type="number" inputmode="decimal" value="${w}" data-fw></div>
+        </div>
+        <div class="row2"><div><label class="field-lab">Date</label><input class="datein" type="date" data-date value="${todayISO()}"></div><button class="save" data-fsave>Save</button></div>
+      </div>
+      <div class="proto" style="margin-top:10px">Green: faster than last time, or the bar went up. Yellow: slower by up to 2:30. Red: more than 2:30 slower. The push ups here do not count toward the focus program.</div>
+      <div class="hist-toggle" data-ht><span>Progress &amp; history</span><span class="arr">▾</span></div><div class="hist" data-hist></div>`;
+    const disp=card.querySelector('[data-fdisp]');
+    const save=async(entry)=>{ const lg=await loadLog('fx5'); lg.push(entry); lg.sort((a,b)=>a.date<b.date?1:(a.date>b.date?-1:(b.ts||0)-(a.ts||0))); await sset('log:fx5',lg); };
+    if(run){
+      const tick=()=>{ disp.textContent=fmtMS(Math.max(0,Math.round((Date.now()-run.start)/1000))); };
+      tick(); window._fxTick=setInterval(tick,1000);
+      card.querySelector('[data-ffin]').onclick=async()=>{
+        const sec=Math.max(1,Math.round((Date.now()-run.start)/1000));
+        await save({date:isoLocal(new Date(run.start)), w:run.w, sec, ts:run.start});
+        await sset('fx5run',null); toast('5x5 done: '+fmtMS(sec)+' ✓'); if(navigator.vibrate) navigator.vibrate(200); draw();
+      };
+      card.querySelector('[data-fcan]').onclick=async()=>{ if(!confirm('Cancel this 5x5 without saving?')) return; await sset('fx5run',null); draw(); };
+    } else {
+      card.querySelector('[data-fstart]').onclick=async()=>{ await sset('fx5run',{start:Date.now(), w}); draw(); };
+    }
+    const mt=card.querySelector('[data-mt]'), mbox=card.querySelector('[data-mbox]');
+    mt.onclick=()=>{ mt.classList.toggle('open'); mbox.classList.toggle('open'); };
+    card.querySelector('[data-fsave]').onclick=async()=>{
+      const sec=(parseInt(card.querySelector('[data-fmin]').value||0,10)*60)+(parseInt(card.querySelector('[data-fsec]').value||0,10));
+      const bw=parseFloat(card.querySelector('[data-fw]').value);
+      if(!(sec>0)||!(bw>0)){ toast('Enter time & bar weight'); return; }
+      await save({date:card.querySelector('[data-date]').value||todayISO(), w:bw, sec, ts:Date.now()}); toast('Saved ✓'); draw();
+    };
+    const ht=card.querySelector('[data-ht]'), hist=card.querySelector('[data-hist]');
+    ht.onclick=()=>{ ht.classList.toggle('open'); hist.classList.toggle('open'); state.open['fx5']=hist.classList.contains('open'); };
+    if(state.open['fx5']){ ht.classList.add('open'); hist.classList.add('open'); }
+    if(!log.length){ hist.innerHTML='<div class="empty">Nothing logged yet.</div>'; return; }
+    if(same.length) hist.appendChild(sparklineRun(same.slice().reverse().map(e=>e.sec), `Total time at ${w}kg (lower = faster)`, '#48d4ff', null, ''));
+    hist.appendChild(sparkline(log.slice().reverse().map(e=>e.w), 'Bar weight', '#cdff3a'));
+    log.slice(0,14).forEach(e=>{
+      const row=document.createElement('div'); row.className='entry';
+      row.innerHTML=`<div class="dt">${fmtDate(e.date)}</div><div class="v">${fmtMS(e.sec)} @ ${e.w}kg <span class="delx">×</span></div>`;
+      row.querySelector('.delx').onclick=async()=>{ const real=await loadLog('fx5'); const k=real.indexOf(e); if(k>-1){ real.splice(k,1); await sset('log:fx5',real); draw(); } };
+      hist.appendChild(row);
+    });
+  };
+  draw();
+  return card;
+}
+
 // ---------- cardio: run / hike (shared log) + parkrun ----------
 function cardioCard(){
   const card=document.createElement('div'); card.className='card comp';
@@ -1750,10 +1841,12 @@ function scoreSection(){
     const runs=rl.filter(e=>(e.kind||'run')==='run'), hikes=rl.filter(e=>e.kind==='hike');
     const bestRun = runs.length? Math.min(...runs.map(e=>e.pace)) : null;
     const pb = pk.length? pk.reduce((a,e)=> e.sec<a.sec? e:a, pk[0]) : null;
+    const fxl=await loadLog('fx5'), fxlt=await fx5Light();
     const rlgt=await runLight(), pklgt=await parkrunLight(), lri=await longRunInfo(), lrlgt=await longRunLight();
     cc.innerHTML=`<div class="card-top"><div class="ex-name">Cardio</div><div class="badge comp">All time</div></div>
       <div class="entry"><div class="dt">Runs (${runs.length})</div><div class="v">${runs.length?('avg '+fmtPace(agg(runs))+'/km · best '+fmtPace(bestRun)):'—'}${tlDot(rlgt)}</div></div>
       <div class="entry"><div class="dt">Hikes (${hikes.length})</div><div class="v">${hikes.length?('avg '+fmtPace(agg(hikes))+'/km'):'—'}</div></div>
+      <div class="entry"><div class="dt">5x5 barbell</div><div class="v">${fxl.length? fmtMS(fxl[0].sec)+' @ '+fxl[0].w+'kg · best '+fmtMS(Math.min(...fxl.filter(e=>e.w===fxl[0].w).map(e=>e.sec))) : '—'}${tlDot(fxlt)}</div></div>
       <div class="entry"><div class="dt">Parkrun PB</div><div class="v">${pb?(fmtPace(pb.sec)+' · '+fmtPace(pb.pace)+'/km ('+fmtDate(pb.date)+')'):'—'}${tlDot(pklgt)}</div></div>
       <div class="entry"><div class="dt">Long run</div><div class="v">${lri.longs.length? 'last '+lri.longs[0].distance+' km · next '+lri.target+' km' : 'next '+lri.target+' km'}${tlDot(lrlgt)}</div></div>`;
     wrap.appendChild(cc);
@@ -2229,6 +2322,7 @@ function fastSection(){
 // ---------- main render ----------
 async function render(){
   if(window._fastTick){ clearInterval(window._fastTick); window._fastTick=null; }
+  if(window._fxTick){ clearInterval(window._fxTick); window._fxTick=null; }
   await computeUnlocks();
   renderTabs();
   const c=document.getElementById('content'); c.innerHTML='';
@@ -2304,13 +2398,22 @@ async function render(){
   if(state.active==='run'){
     renderSeg();
     const focus=document.createElement('div'); focus.className='focus';
-    focus.innerHTML=`<h2>Cardio</h2><p>RUNS · HIKES · PARKRUN · CINDY</p>`;
+    focus.innerHTML=`<h2>Cardio</h2><p>RUNS · HIKES · PARKRUN</p>`;
     c.appendChild(focus);
     c.appendChild(runPlanCard());
     c.appendChild(cardioCard());
     c.appendChild(parkrunCard());
-    c.appendChild(cindyCard());
     c.appendChild(timeCard({id:'run'}));
+    return;
+  }
+
+  if(state.active==='circuit'){
+    renderSeg();
+    const focus=document.createElement('div'); focus.className='focus';
+    focus.innerHTML=`<h2>Circuit</h2><p>5X5 BARBELL · CINDY</p>`;
+    c.appendChild(focus);
+    c.appendChild(fx5Card());
+    c.appendChild(cindyCard());
     return;
   }
 
@@ -2360,6 +2463,7 @@ async function doExport(){
     put('Runs', await runLight());
     put('Parkrun', await parkrunLight());
     put('Cindy (Build)', await cindyLight('build'));
+    put('5x5 barbell', await fx5Light());
     put("Farmer's Carry", await withMaint('carry', await carryLight()));
     const blob=new Blob([JSON.stringify({app:'exercise-log',exported:todayISO(),traffic,data},null,1)],{type:'application/json'});
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='exercise-log-backup-'+todayISO()+'.json';
